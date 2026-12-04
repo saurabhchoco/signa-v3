@@ -12,7 +12,7 @@ android {
 
     defaultConfig {
         applicationId = "com.signa"
-        minSdk = 26 // EDL-005
+        minSdk = 28 // EDL-005 rev 2
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
@@ -28,6 +28,11 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    androidResources {
+        // MediaPipe memory-maps .task model files from assets; they must not be compressed.
+        noCompress += "task"
     }
 
     buildFeatures {
@@ -47,6 +52,9 @@ dependencies {
     implementation(libs.androidx.camera.camera2)
     implementation(libs.androidx.camera.lifecycle)
 
+    // MediaPipe Tasks Vision: hand (and optional face) landmarks (M1 §3.3).
+    implementation(libs.mediapipe.tasks.vision)
+
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.tooling.preview)
@@ -56,10 +64,10 @@ dependencies {
     testImplementation(libs.junit)
 }
 
-// PinnedVersionsTest reads these files directly; declare them as inputs so the
+// PinnedVersionsTest and ModelFilesTest read these files directly; declare them as inputs so the
 // test re-runs (instead of staying UP-TO-DATE) whenever a version changes.
 val versionGuardInputs = fileTree(rootDir) {
-    include("gradle/libs.versions.toml", "gradle/wrapper/gradle-wrapper.properties", "**/*.gradle.kts")
+    include("gradle/libs.versions.toml", "gradle/wrapper/gradle-wrapper.properties", "**/*.gradle.kts", "app/src/main/assets/*.task")
     exclude("**/build/**", ".gradle/**")
 }
 tasks.withType<Test>().configureEach {
