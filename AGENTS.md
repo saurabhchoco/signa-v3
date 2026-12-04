@@ -67,8 +67,8 @@ signa/
 
 **Android**
 - Kotlin, Jetpack Compose, Coroutines/Flow
-- MediaPipe Tasks Vision (Hand Landmarker, LIVE_STREAM mode, `numHands = 2`)
-- Min SDK: **TBD** (decide from target users' phones; record in docs/decisions)
+- MediaPipe Tasks Vision (Hand Landmarker, LIVE_STREAM mode, `numHands = 2`). Library and bundled models: EDL-006
+- Min SDK: **28** (Android 9). See `docs/decisions/EDL-005-android-min-sdk.md`; MediaPipe Tasks Vision 1.3.0 sets the floor
 - Gradle version catalog; all dependency versions pinned
 
 **Firmware**
@@ -152,7 +152,6 @@ Mechanical packaging is **not** frozen until M4 numbers exist.
 
 ## 10. Open decisions (do not assume)
 
-- Android min SDK
 - Wi-Fi topology (EP1 default: phone hotspot, glasses join it)
 - Final display technology and optics
 - Battery capacity and camera wake strategy
