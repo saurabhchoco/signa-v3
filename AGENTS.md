@@ -19,8 +19,8 @@ The system is made of independent nodes that all connect to the **Android app**:
 
 | Node | Hardware | Link to app | Role |
 |---|---|---|---|
-| Glasses | ESP32-S3 + OV2640 camera + SSD1315 0.49" OLED (64×32) | Wi-Fi | Capture, transport, display. **No AI.** |
-| Wristband | ESP32-C3 + IMU | BLE | Motion data. Optional. |
+| Glasses | ESP32-S3 + OV2640 camera (EP1: LilyGO T-SIMCAM, see EDL-003). Display (SSD1315 0.49" OLED, 64×32) is **phase 2** | Wi-Fi | Capture, transport, (later) display. **No AI.** |
+| Wristband | ESP32-C3 + IMU (EP1: XIAO ESP32-C3 + MPU-6050, see EDL-004) | BLE | Motion data. Optional. |
 | Counter camera (later) | Webcam + tablet/PC | Local | Front view of signer. Optional. |
 | Android app | Phone | — | **All intelligence**: perception, recognition, language, rendering, logging. |
 
@@ -142,7 +142,7 @@ Key interfaces (keep stable; change only with a task doc):
 **EP1 — bench prototype.** Milestones:
 
 - **M1** App works end to end with the phone's own camera (port of the browser PoC to Android).
-- **M2** Glasses stream into the app; text shows on the OLED.
+- **M2** Glasses stream into the app (protocol: `docs/protocols/glasses-app.md`). Captions show on the phone screen; OLED output is phase 2.
 - **M3** Wristband connects; IMU data logged and time-aligned with frames.
 - **M4** Measurement report: latency, fps, current draw, two-hand detection rate from the bridge viewpoint.
 
