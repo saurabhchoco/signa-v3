@@ -1,0 +1,26 @@
+package com.signa.perception
+
+/**
+ * Settings for [HandPerception]. Confidence values are MediaPipe's own defaults (0.5);
+ * SIGNĀ's "never guess" rule is applied later, in the gesture engine, not here.
+ */
+data class PerceptionConfig(
+    val numHands: Int = 2,
+    val minHandDetectionConfidence: Float = 0.5f,
+    val minHandPresenceConfidence: Float = 0.5f,
+    val minTrackingConfidence: Float = 0.5f,
+    /** Run MediaPipe Face Landmarker too, for logging face data later. Off by default. */
+    val faceEnabled: Boolean = false,
+    /** Try the GPU first, fall back to CPU if it can't be created. */
+    val preferGpu: Boolean = true,
+    val handModelAsset: String = HAND_MODEL_ASSET,
+    val faceModelAsset: String = FACE_MODEL_ASSET,
+) {
+    companion object {
+        /** See docs/decisions/EDL-006 for source and version. */
+        const val HAND_MODEL_ASSET = "hand_landmarker.task"
+        const val FACE_MODEL_ASSET = "face_landmarker.task"
+    }
+}
+
+enum class ComputeDelegate { GPU, CPU }
