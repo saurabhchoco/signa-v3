@@ -38,6 +38,11 @@ android {
     buildFeatures {
         compose = true
     }
+
+    sourceSets {
+        // Shared glasses<->app protocol, defined once in /protocol (AGENTS.md §6).
+        getByName("main").kotlin.srcDir("../../protocol/kotlin")
+    }
 }
 
 dependencies {
@@ -73,5 +78,9 @@ val versionGuardInputs = fileTree(rootDir) {
 tasks.withType<Test>().configureEach {
     inputs.files(versionGuardInputs)
         .withPropertyName("versionGuardInputs")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    // ProtocolVectorsTest reads the shared vectors (same file as the C test).
+    inputs.file(rootDir.resolve("../protocol/test-vectors/v1.txt"))
+        .withPropertyName("protocolVectors")
         .withPathSensitivity(PathSensitivity.RELATIVE)
 }

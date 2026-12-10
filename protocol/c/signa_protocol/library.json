@@ -1,0 +1,8 @@
+{
+  "name": "signa_protocol",
+  "version": "1.0.0",
+  "description": "SIGNA glasses<->app protocol v1 encode/decode (docs/protocols/glasses-app.md)",
+  "frameworks": "*",
+  "platforms": "*",
+  "build": { "srcDir": ".", "includeDir": "." }
+}
