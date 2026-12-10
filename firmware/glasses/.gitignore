@@ -1,0 +1,4 @@
+.pio/
+.vscode/
+# Real Wi-Fi credentials: never commit (AGENTS.md §7)
+include/secrets.h
