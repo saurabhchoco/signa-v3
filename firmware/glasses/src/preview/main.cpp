@@ -3,6 +3,7 @@
 //
 //   http://<board-ip>/        page with the live image
 //   http://<board-ip>/stream  raw MJPEG stream
+//   http://<board-ip>/status  JSON: battery_mv, uptime_s, rssi_dbm, frames_sent
 //
 // Prints the board's URL and the streaming frame rate to serial every 5 s.
 // Status: UNTESTED until run on the board (AGENTS.md §8.6).
@@ -14,6 +15,7 @@
 #include <esp_timer.h>
 #include <lwip/sockets.h>
 
+#include "battery.h"
 #include "board_pins.h"
 
 #if !__has_include("secrets.h")
@@ -115,8 +117,20 @@ static esp_err_t streamHandler(httpd_req_t *req) {
   return ESP_OK;
 }
 
+// Debug status as JSON, so the battery can be read over Wi-Fi with USB unplugged.
+static esp_err_t statusHandler(httpd_req_t *req) {
+  char body[160];
+  snprintf(body, sizeof(body), "{\"battery_mv\":%lu,\"uptime_s\":%lu,\"rssi_dbm\":%d,\"frames_sent\":%lu}",
+           (unsigned long)readBatteryMillivolts(), (unsigned long)(millis() / 1000), WiFi.RSSI(),
+           (unsigned long)framesSent);
+  httpd_resp_set_type(req, "application/json");
+  return httpd_resp_send(req, body, HTTPD_RESP_USE_STRLEN);
+}
+
 static void startServer() {
   httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+  cfg.max_open_sockets = 4;
+  cfg.lru_purge_enable = true;
   httpd_handle_t server = nullptr;
   if (httpd_start(&server, &cfg) != ESP_OK) {
     Serial.println("ERROR http server failed to start");
@@ -126,6 +140,8 @@ static void startServer() {
   httpd_uri_t stream = {.uri = "/stream", .method = HTTP_GET, .handler = streamHandler, .user_ctx = nullptr};
   httpd_register_uri_handler(server, &index);
   httpd_register_uri_handler(server, &stream);
+  httpd_uri_t status = {.uri = "/status", .method = HTTP_GET, .handler = statusHandler, .user_ctx = nullptr};
+  httpd_register_uri_handler(server, &status);
 }
 
 void setup() {
@@ -158,8 +174,8 @@ void loop() {
   const uint32_t f = framesSent;
   const uint64_t b = bytesSent;
   const double secs = (now - lastUs) / 1e6;
-  Serial.printf("RESULT preview url=http://%s/ rssi_dbm=%d stream_fps=%.1f kbps=%.0f\n",
-                WiFi.localIP().toString().c_str(), WiFi.RSSI(), (f - lastFrames) / secs,
+  Serial.printf("RESULT preview url=http://%s/ battery_mv=%lu rssi_dbm=%d stream_fps=%.1f kbps=%.0f\n",
+                WiFi.localIP().toString().c_str(), (unsigned long)readBatteryMillivolts(), WiFi.RSSI(), (f - lastFrames) / secs,
                 (b - lastBytes) * 8 / 1000.0 / secs);
   lastFrames = f;
   lastBytes = b;

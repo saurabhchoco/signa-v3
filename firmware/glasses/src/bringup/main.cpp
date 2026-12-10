@@ -12,6 +12,7 @@
 #include <esp_timer.h>
 #include <mbedtls/base64.h>
 
+#include "battery.h"
 #include "board_pins.h"
 
 #if __has_include("secrets.h")
@@ -43,6 +44,7 @@ static void printBanner() {
     Serial.println("ERROR PSRAM not found: camera frame buffers need PSRAM. Check board_build settings.");
   }
   const uint64_t mac = ESP.getEfuseMac();  // factory MAC, readable before Wi-Fi starts
+  Serial.printf("RESULT battery_mv=%lu\n", (unsigned long)readBatteryMillivolts());
   Serial.printf("RESULT mac=%02x:%02x:%02x:%02x:%02x:%02x\n", (uint8_t)(mac), (uint8_t)(mac >> 8),
                 (uint8_t)(mac >> 16), (uint8_t)(mac >> 24), (uint8_t)(mac >> 32), (uint8_t)(mac >> 40));
 }
