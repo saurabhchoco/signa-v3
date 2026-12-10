@@ -60,6 +60,9 @@ dependencies {
     // MediaPipe Tasks Vision: hand (and optional face) landmarks (M1 §3.3).
     implementation(libs.mediapipe.tasks.vision)
 
+    // WebSocket server for the glasses link (M2.1 §4.3, protocol §2). Small, no Android deps.
+    implementation(libs.java.websocket)
+
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.tooling.preview)

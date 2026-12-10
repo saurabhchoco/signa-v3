@@ -20,6 +20,12 @@ enum class TimestampQuality {
      * minimum latency (unknown, not measured).
      */
     ESTIMATED,
+
+    /**
+     * Another device's capture time (e.g. glasses), converted to the app timeline with protocol
+     * time sync (§6). Accurate to about half the best round-trip time of the last sync.
+     */
+    DEVICE_SYNCED,
 }
 
 /**

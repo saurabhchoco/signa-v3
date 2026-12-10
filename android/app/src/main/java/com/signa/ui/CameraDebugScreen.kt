@@ -37,7 +37,12 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.compose.runtime.collectAsState
+import com.signa.camera.CameraSource
 import com.signa.camera.Facing
+import com.signa.camera.GlassesCameraSource
+import com.signa.device.GlassesLinkState
+import com.signa.device.GlassesServer
 import com.signa.camera.FrameRateMeter
 import com.signa.camera.PhoneCameraSource
 import com.signa.perception.ComputeDelegate
@@ -47,12 +52,16 @@ import com.signa.perception.PerceptionConfig
 import com.signa.perception.PerceptionOutput
 import kotlinx.coroutines.flow.onEach
 
+/** Which camera feeds perception. */
+enum class DebugSource { PHONE, GLASSES }
+
 /**
- * Temporary screen to check the camera (M1 §3.2) and perception (§3.3) on a device.
- * Replaced by the real UI in M1 §3.8.
+ * Temporary screen to check the camera (M1 §3.2), perception (§3.3) and the glasses stream (M2.1)
+ * on a device. Replaced by the real UI in M1 §3.8.
  */
 @Composable
-fun CameraDebugScreen(modifier: Modifier = Modifier) {
+fun CameraDebugScreen(glasses: GlassesServer, modifier: Modifier = Modifier) {
+    var source by remember { mutableStateOf(DebugSource.PHONE) }
     val context = LocalContext.current
     var granted by remember {
         mutableStateOf(
@@ -64,10 +73,17 @@ fun CameraDebugScreen(modifier: Modifier = Modifier) {
         granted = it
     }
 
-    Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        if (granted) {
-            CameraDebugContent()
-        } else {
+    Column(modifier.fillMaxSize()) {
+        Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DebugSource.entries.forEach { s ->
+                Button(onClick = { source = s }, enabled = source != s) { Text(if (s == DebugSource.PHONE) "Phone camera" else "Glasses") }
+            }
+        }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            // Only the phone camera needs the permission: glasses alone must work (AGENTS.md rule 3).
+            if (source == DebugSource.GLASSES || granted) {
+                CameraDebugContent(source, glasses)
+            } else {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("SIGNĀ needs the camera to see signs.")
                 Button(onClick = { launcher.launch(Manifest.permission.CAMERA) }) {
@@ -75,11 +91,12 @@ fun CameraDebugScreen(modifier: Modifier = Modifier) {
                 }
             }
         }
+        }
     }
 }
 
 @Composable
-private fun CameraDebugContent() {
+private fun CameraDebugContent(sourceKind: DebugSource, glasses: GlassesServer) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var facing by remember { mutableStateOf(Facing.FRONT) }
@@ -89,9 +106,15 @@ private fun CameraDebugContent() {
     var perceptionFps by remember { mutableStateOf<Double?>(null) }
     var delegate by remember { mutableStateOf<ComputeDelegate?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var glassesRotation by remember { mutableStateOf(0) }
+    val link by glasses.state.collectAsState()
+    val gStats by glasses.stats.collectAsState()
 
-    LaunchedEffect(facing, faceEnabled) {
-        val source = PhoneCameraSource(context, facing)
+    LaunchedEffect(sourceKind, facing, faceEnabled, glassesRotation) {
+        val source: CameraSource = when (sourceKind) {
+            DebugSource.PHONE -> PhoneCameraSource(context, facing)
+            DebugSource.GLASSES -> GlassesCameraSource(glasses, glassesRotation)
+        }
         val perception = HandPerception(context, PerceptionConfig(faceEnabled = faceEnabled))
         val cameraMeter = FrameRateMeter()
         val perceptionMeter = FrameRateMeter()
@@ -117,6 +140,7 @@ private fun CameraDebugContent() {
             val out = output
             when {
                 error != null -> Text("Error: $error", color = MaterialTheme.colorScheme.error)
+                out == null && sourceKind == DebugSource.GLASSES -> Text(glassesWaitText(link))
                 out == null -> Text("Starting camera and perception…")
                 else -> LandmarkView(out)
             }
@@ -128,12 +152,21 @@ private fun CameraDebugContent() {
                 "camera fps=${fmt(cameraFps)}  perception fps=${fmt(perceptionFps)}\n" +
                 "MediaPipe=${ms(out?.processingUs)}  capture→result=${ms(out?.captureToResultUs)}\n" +
                 "hands=${lm?.hands?.joinToString { "${it.side} ${"%.2f".format(it.score)}" }?.ifEmpty { "none" } ?: "-"}\n" +
-                "face=${lm?.face?.landmarks?.size?.let { "$it pts" } ?: if (faceEnabled) "none" else "off"}  timestamp=${lm?.timestampQuality ?: "-"}",
+                "face=${lm?.face?.landmarks?.size?.let { "$it pts" } ?: if (faceEnabled) "none" else "off"}  timestamp=${lm?.timestampQuality ?: "-"}" +
+                if (sourceKind == DebugSource.GLASSES) "\n" + glassesStatsText(link, gStats) else "",
             style = MaterialTheme.typography.bodySmall,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Button(onClick = { facing = if (facing == Facing.FRONT) Facing.BACK else Facing.FRONT }) {
-                Text(if (facing == Facing.FRONT) "Back camera" else "Front camera")
+            if (sourceKind == DebugSource.PHONE) {
+                Button(onClick = { facing = if (facing == Facing.FRONT) Facing.BACK else Facing.FRONT }) {
+                    Text(if (facing == Facing.FRONT) "Back camera" else "Front camera")
+                }
+            } else {
+                Button(onClick = { glassesRotation = (glassesRotation + 90) % 360 }) { Text("Rotate ${glassesRotation}°") }
+                val gConfig by glasses.config.collectAsState()
+                Button(onClick = {
+                    glasses.updateConfig(gConfig.copy(resolution = if (gConfig.resolution == "VGA") "QVGA" else "VGA"))
+                }) { Text(gConfig.resolution) }
             }
             Text("Face", style = MaterialTheme.typography.bodySmall)
             Switch(checked = faceEnabled, onCheckedChange = { faceEnabled = it })
@@ -172,6 +205,23 @@ private fun LandmarkView(out: PerceptionOutput) {
             }
         }
     }
+}
+
+private fun glassesWaitText(link: GlassesLinkState) = when (link) {
+    is GlassesLinkState.Waiting -> "Waiting for glasses on port ${link.port}…"
+    is GlassesLinkState.Connected -> if (link.synced) "Glasses connected, waiting for frames…" else "Glasses connected, syncing clocks…"
+    is GlassesLinkState.Failed -> "Glasses server failed: ${link.reason}"
+    GlassesLinkState.Stopped -> "Glasses server stopped"
+}
+
+private fun glassesStatsText(link: GlassesLinkState, s: com.signa.device.GlassesStats): String {
+    val who = (link as? GlassesLinkState.Connected)?.info?.let { "${it.board} ${it.fwVersion} @${it.remote}" } ?: link.javaClass.simpleName
+    val st = s.status
+    return "glasses: $who\n" +
+        "rx frames=${s.framesReceived} pre-sync drop=${s.framesBeforeSync} glasses drop=${st["frames_dropped"] ?: "-"} " +
+        "glasses fps=${st["fps_actual"] ?: "-"} rssi=${st["rssi_dbm"] ?: "-"} temp=${st["temp_c"] ?: "-"}°C\n" +
+        "capture→rx median=${ms(s.captureToReceived?.medianUs)} p95=${ms(s.captureToReceived?.p95Us)}  " +
+        "sync ±${s.sync?.errorBoundUs?.let { "%.1f ms".format(it / 1000.0) } ?: "-"} drift=${s.sync?.driftPpm?.let { "%.0f ppm".format(it) } ?: "-"}"
 }
 
 private fun fmt(v: Double?) = v?.let { "%.1f".format(it) } ?: "-"

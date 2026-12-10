@@ -1,0 +1,336 @@
+// SIGNĀ glasses firmware, protocol v1 client (task M2.1, docs/protocols/glasses-app.md).
+// Captures JPEG frames and streams them to the app with capture timestamps. No AI (rule 1).
+//
+// Status: UNTESTED until run on the board (AGENTS.md §8.6).
+
+#include <Arduino.h>
+#include <WiFi.h>
+#include <esp_camera.h>
+#include <esp_timer.h>
+
+#include "board_pins.h"
+#include "signa_protocol.h"
+#include "ws_client.h"
+
+#if !__has_include("secrets.h")
+#error "Copy include/secrets.example.h to include/secrets.h and fill in the hotspot details"
+#endif
+#include "secrets.h"
+
+static const char *FW_VERSION = "m2.1-glasses-0.1.0";
+static const uint16_t APP_PORT = 8765;
+static const char *APP_PATH = "/signa";
+static const uint32_t HEARTBEAT_MS = 1000;   // spec §5
+static const uint32_t LINK_TIMEOUT_MS = 3000;
+static const uint32_t BACKOFF_MS[] = {500, 1000, 2000, 4000, 5000};
+
+// ---- config (spec §4 CONFIG); defaults from spec §7 ----
+struct Config {
+  bool stream = false;  // nothing flows until the app asks
+  framesize_t size = FRAMESIZE_VGA;
+  int fpsTarget = 15;
+  int jpegQuality = 12;
+  uint32_t statusIntervalMs = 1000;
+};
+static Config cfg;
+
+// ---- link state ----
+static WsClient ws;
+static bool accepted = false;
+static uint32_t seq = 0;
+static uint32_t lastRxMs = 0, lastHeartbeatMs = 0, lastStatusMs = 0;
+static uint32_t nextConnectMs = 0;
+static int backoffStep = 0;
+static char deviceId[18];
+
+// ---- stats for STATUS ----
+static uint32_t framesSentWindow = 0, framesDropped = 0, timestampFallbacks = 0;
+static int64_t nextFrameUs = 0;
+
+static int64_t nowUs() { return esp_timer_get_time(); }
+
+static bool send(uint8_t type, int64_t tUs, const uint8_t *payload = nullptr, size_t len = 0,
+                 const uint8_t *extra = nullptr, size_t extraLen = 0) {
+  uint8_t hdr[SG_HEADER_LEN];
+  sg_encode_header(hdr, type, seq++, (uint64_t)tUs);
+  return ws.sendBinary(hdr, sizeof hdr, payload, len, extra, extraLen);
+}
+
+static bool sendJson(uint8_t type, const char *json) {
+  return send(type, nowUs(), (const uint8_t *)json, strlen(json));
+}
+
+// ---- tiny JSON field readers (app sends flat objects; spec §4) ----
+static const char *findKey(const char *json, size_t len, const char *key) {
+  static char buf[512];
+  if (len >= sizeof buf) return nullptr;
+  memcpy(buf, json, len);
+  buf[len] = 0;
+  char pat[40];
+  snprintf(pat, sizeof pat, "\"%s\"", key);
+  char *p = strstr(buf, pat);
+  if (!p) return nullptr;
+  p = strchr(p + strlen(pat), ':');
+  if (!p) return nullptr;
+  p++;
+  while (*p == ' ') p++;
+  return p;
+}
+static bool jsonBool(const char *j, size_t n, const char *key, bool *out) {
+  const char *p = findKey(j, n, key);
+  if (!p) return false;
+  *out = strncmp(p, "true", 4) == 0;
+  return true;
+}
+static bool jsonInt(const char *j, size_t n, const char *key, long *out) {
+  const char *p = findKey(j, n, key);
+  if (!p || !(isdigit((unsigned char)*p) || *p == '-')) return false;
+  *out = strtol(p, nullptr, 10);
+  return true;
+}
+static bool jsonStr(const char *j, size_t n, const char *key, char *out, size_t outLen) {
+  const char *p = findKey(j, n, key);
+  if (!p || *p != '"') return false;
+  p++;
+  size_t i = 0;
+  while (*p && *p != '"' && i + 1 < outLen) out[i++] = *p++;
+  out[i] = 0;
+  return true;
+}
+
+static const char *sizeName(framesize_t s) {
+  return s == FRAMESIZE_QVGA ? "QVGA" : s == FRAMESIZE_SVGA ? "SVGA" : "VGA";
+}
+
+// ---- camera ----
+static bool initCamera() {
+  camera_config_t c = {};
+  c.pin_pwdn = CAM_PIN_PWDN;
+  c.pin_reset = CAM_PIN_RESET;
+  c.pin_xclk = CAM_PIN_XCLK;
+  c.pin_sccb_sda = CAM_PIN_SIOD;
+  c.pin_sccb_scl = CAM_PIN_SIOC;
+  c.pin_d7 = CAM_PIN_Y9;
+  c.pin_d6 = CAM_PIN_Y8;
+  c.pin_d5 = CAM_PIN_Y7;
+  c.pin_d4 = CAM_PIN_Y6;
+  c.pin_d3 = CAM_PIN_Y5;
+  c.pin_d2 = CAM_PIN_Y4;
+  c.pin_d1 = CAM_PIN_Y3;
+  c.pin_d0 = CAM_PIN_Y2;
+  c.pin_vsync = CAM_PIN_VSYNC;
+  c.pin_href = CAM_PIN_HREF;
+  c.pin_pclk = CAM_PIN_PCLK;
+  c.xclk_freq_hz = 20000000;
+  c.ledc_timer = LEDC_TIMER_0;
+  c.ledc_channel = LEDC_CHANNEL_0;
+  c.pixel_format = PIXFORMAT_JPEG;
+  c.frame_size = FRAMESIZE_SVGA;  // allocate buffers for the largest size CONFIG allows
+  c.jpeg_quality = cfg.jpegQuality;
+  c.fb_count = 2;
+  c.fb_location = CAMERA_FB_IN_PSRAM;
+  c.grab_mode = CAMERA_GRAB_LATEST;  // latest frame wins (spec §7)
+  esp_err_t err = esp_camera_init(&c);
+  if (err != ESP_OK) {
+    Serial.printf("ERROR camera init failed: 0x%x (%s)\n", err, esp_err_to_name(err));
+    return false;
+  }
+  sensor_t *s = esp_camera_sensor_get();
+  s->set_framesize(s, cfg.size);
+  return true;
+}
+
+static void applyConfig(const char *j, size_t n) {
+  bool b;
+  long v;
+  char res[8];
+  if (jsonBool(j, n, "stream", &b)) cfg.stream = b;
+  if (jsonStr(j, n, "resolution", res, sizeof res)) {
+    if (!strcmp(res, "QVGA")) cfg.size = FRAMESIZE_QVGA;
+    else if (!strcmp(res, "VGA")) cfg.size = FRAMESIZE_VGA;
+    else if (!strcmp(res, "SVGA")) cfg.size = FRAMESIZE_SVGA;  // unknown values keep the current size
+  }
+  if (jsonInt(j, n, "fps_target", &v) && v >= 1 && v <= 30) cfg.fpsTarget = v;
+  if (jsonInt(j, n, "jpeg_quality", &v) && v >= 4 && v <= 63) cfg.jpegQuality = v;
+  if (jsonInt(j, n, "status_interval_ms", &v) && v >= 200 && v <= 60000) cfg.statusIntervalMs = v;
+
+  sensor_t *s = esp_camera_sensor_get();
+  if (s) {
+    s->set_framesize(s, cfg.size);
+    s->set_quality(s, cfg.jpegQuality);
+  }
+  nextFrameUs = 0;
+  char ack[160];
+  snprintf(ack, sizeof ack,
+           "{\"stream\":%s,\"resolution\":\"%s\",\"fps_target\":%d,\"jpeg_quality\":%d,\"status_interval_ms\":%lu}",
+           cfg.stream ? "true" : "false", sizeName(cfg.size), cfg.fpsTarget, cfg.jpegQuality,
+           (unsigned long)cfg.statusIntervalMs);
+  sendJson(SG_CONFIG_ACK, ack);
+  Serial.printf("config: %s\n", ack);
+}
+
+// ---- incoming messages ----
+static void onMessage(const uint8_t *data, size_t len) {
+  sg_header h;
+  sg_result r = sg_decode_header(data, len, &h);
+  if (r != SG_OK) {
+    Serial.printf("rx: bad message (%d), ignored\n", r);
+    return;
+  }
+  lastRxMs = millis();
+  const char *json = (const char *)h.payload;
+  switch (h.type) {
+    case SG_HELLO_ACK: {
+      bool ok = false;
+      jsonBool(json, h.payload_len, "accepted", &ok);
+      accepted = ok;
+      Serial.printf("hello_ack: accepted=%d %.*s\n", ok, (int)h.payload_len, json);
+      if (!ok) ws.close();
+      break;
+    }
+    case SG_CONFIG:
+      applyConfig(json, h.payload_len);
+      break;
+    case SG_TIME_SYNC_REQ: {
+      uint64_t appT;
+      if (sg_decode_time_sync_req(h.payload, h.payload_len, &appT) == SG_OK) {
+        const int64_t devT = nowUs();
+        uint8_t p[SG_TIME_SYNC_RESP_LEN];
+        sg_encode_time_sync_resp(p, appT, (uint64_t)devT);
+        send(SG_TIME_SYNC_RESP, devT, p, sizeof p);
+      }
+      break;
+    }
+    case SG_HEARTBEAT:
+      break;
+    case SG_ERROR:
+      Serial.printf("app error: %.*s\n", (int)h.payload_len, json);
+      break;
+    default:
+      Serial.printf("rx: unknown type 0x%02x ignored\n", h.type);  // spec §4: not fatal
+  }
+}
+
+// ---- connection ----
+static void connectToApp() {
+#ifdef APP_HOST
+  IPAddress host;
+  host.fromString(APP_HOST);  // debug override (task M2.1 §3, option B)
+#else
+  IPAddress host = WiFi.gatewayIP();  // spec §1: the phone
+#endif
+  Serial.printf("link: connecting to ws://%s:%u%s\n", host.toString().c_str(), APP_PORT, APP_PATH);
+  if (!ws.connect(host, APP_PORT, APP_PATH, 3000)) {
+    const uint32_t wait = BACKOFF_MS[backoffStep];
+    if (backoffStep < (int)(sizeof BACKOFF_MS / sizeof BACKOFF_MS[0]) - 1) backoffStep++;
+    nextConnectMs = millis() + wait;
+    Serial.printf("link: retry in %lu ms\n", (unsigned long)wait);
+    return;
+  }
+  backoffStep = 0;
+  accepted = false;
+  cfg.stream = false;
+  lastRxMs = lastHeartbeatMs = lastStatusMs = millis();
+  framesSentWindow = framesDropped = 0;
+  char hello[200];
+  snprintf(hello, sizeof hello,
+           "{\"device_id\":\"%s\",\"fw_version\":\"%s\",\"protocol_version\":%d,\"board\":\"%s\","
+           "\"capabilities\":[\"camera\"]}",
+           deviceId, FW_VERSION, SG_VERSION, BOARD_NAME);
+  sendJson(SG_HELLO, hello);
+  Serial.println("link: connected, HELLO sent");
+}
+
+static void sendStatus() {
+  const uint32_t now = millis();
+  const float secs = (now - lastStatusMs) / 1000.0f;
+  char s[300];
+  // Battery fields are null: readout unverified (task M2.1 §2).
+  snprintf(s, sizeof s,
+           "{\"battery_mv\":null,\"battery_pct\":null,\"charging\":null,\"rssi_dbm\":%d,\"fps_actual\":%.1f,"
+           "\"frames_dropped\":%lu,\"heap_free\":%lu,\"psram_free\":%lu,\"temp_c\":%.1f,\"ts_fallbacks\":%lu}",
+           WiFi.RSSI(), secs > 0 ? framesSentWindow / secs : 0.0f, (unsigned long)framesDropped,
+           (unsigned long)ESP.getFreeHeap(), (unsigned long)ESP.getFreePsram(), temperatureRead(),
+           (unsigned long)timestampFallbacks);
+  sendJson(SG_STATUS, s);
+  Serial.printf("status: %s\n", s);
+  framesSentWindow = 0;
+  lastStatusMs = now;
+}
+
+static void streamFrame() {
+  const int64_t now = nowUs();
+  const int64_t interval = 1000000LL / cfg.fpsTarget;
+  if (nextFrameUs == 0) nextFrameUs = now;
+  if (now < nextFrameUs) return;
+  // Latest frame wins: if we fell behind by whole intervals, those frames were skipped, not queued.
+  const int64_t late = (now - nextFrameUs) / interval;
+  if (late > 0) framesDropped += late;
+  nextFrameUs += (late + 1) * interval;
+
+  camera_fb_t *fb = esp_camera_fb_get();
+  if (!fb) {
+    framesDropped++;
+    return;
+  }
+  // Capture time = driver timestamp of the frame's first DMA buffer (esp_timer clock, since boot).
+  int64_t tUs = (int64_t)fb->timestamp.tv_sec * 1000000LL + fb->timestamp.tv_usec;
+  const int64_t after = nowUs();
+  if (tUs <= 0 || tUs > after || after - tUs > 1000000) {  // not on our clock: fall back, and count it
+    tUs = after;
+    timestampFallbacks++;
+  }
+  uint8_t info[SG_FRAME_INFO_LEN];
+  sg_encode_frame_info(info, fb->width, fb->height, SG_FORMAT_JPEG);
+  if (send(SG_FRAME, tUs, info, sizeof info, fb->buf, fb->len)) framesSentWindow++;
+  esp_camera_fb_return(fb);
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(BOARD_POWER_ON_PIN, OUTPUT);  // camera power (EDL-003); needs ~1.5 s before init
+  digitalWrite(BOARD_POWER_ON_PIN, HIGH);
+  pinMode(IR_CUT_PIN, OUTPUT);
+  digitalWrite(IR_CUT_PIN, LOW);
+  const uint64_t mac = ESP.getEfuseMac();
+  snprintf(deviceId, sizeof deviceId, "%02x%02x%02x%02x%02x%02x", (uint8_t)mac, (uint8_t)(mac >> 8),
+           (uint8_t)(mac >> 16), (uint8_t)(mac >> 24), (uint8_t)(mac >> 32), (uint8_t)(mac >> 40));
+  delay(2000);
+  Serial.printf("SIGNA glasses %s, %s, id %s\n", FW_VERSION, BOARD_NAME, deviceId);
+  if (!initCamera()) {
+    Serial.println("ERROR no camera; halting");
+    while (true) delay(1000);
+  }
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);  // lower latency while streaming
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+}
+
+void loop() {
+  if (WiFi.status() != WL_CONNECTED) {
+    if (ws.connected()) ws.close();
+    delay(100);
+    return;
+  }
+  if (!ws.connected()) {
+    if ((int32_t)(millis() - nextConnectMs) >= 0) connectToApp();
+    else delay(10);
+    return;
+  }
+  ws.poll(onMessage);
+  const uint32_t now = millis();
+  if (now - lastRxMs > LINK_TIMEOUT_MS) {
+    Serial.println("link: no message for 3 s, reconnecting");
+    ws.close();
+    nextConnectMs = millis() + BACKOFF_MS[0];
+    return;
+  }
+  if (now - lastHeartbeatMs >= HEARTBEAT_MS) {
+    send(SG_HEARTBEAT, nowUs());
+    lastHeartbeatMs = now;
+  }
+  if (accepted && now - lastStatusMs >= cfg.statusIntervalMs) sendStatus();
+  if (accepted && cfg.stream) streamFrame();
+  else delay(5);
+}
