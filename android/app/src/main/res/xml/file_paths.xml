@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only these folders can be shared, and only when the user taps Share. -->
+<paths>
+    <files-path name="sessions" path="sessions/" />
+    <cache-path name="exports" path="exports/" />
+</paths>

@@ -13,6 +13,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -60,7 +63,7 @@ enum class DebugSource { PHONE, GLASSES }
  * on a device. Replaced by the real UI in M1 §3.8.
  */
 @Composable
-fun CameraDebugScreen(glasses: GlassesServer, modifier: Modifier = Modifier) {
+fun CameraDebugScreen(glasses: GlassesServer, signs: SignController, modifier: Modifier = Modifier) {
     var source by remember { mutableStateOf(DebugSource.PHONE) }
     val context = LocalContext.current
     var granted by remember {
@@ -82,7 +85,7 @@ fun CameraDebugScreen(glasses: GlassesServer, modifier: Modifier = Modifier) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             // Only the phone camera needs the permission: glasses alone must work (AGENTS.md rule 3).
             if (source == DebugSource.GLASSES || granted) {
-                CameraDebugContent(source, glasses)
+                CameraDebugContent(source, glasses, signs)
             } else {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("SIGNĀ needs the camera to see signs.")
@@ -96,7 +99,7 @@ fun CameraDebugScreen(glasses: GlassesServer, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun CameraDebugContent(sourceKind: DebugSource, glasses: GlassesServer) {
+private fun CameraDebugContent(sourceKind: DebugSource, glasses: GlassesServer, signs: SignController) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var facing by remember { mutableStateOf(Facing.FRONT) }
@@ -124,6 +127,7 @@ private fun CameraDebugContent(sourceKind: DebugSource, glasses: GlassesServer) 
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 val frames = source.frames().onEach { cameraFps = cameraMeter.onFrame(it.captureTimeUs) }
                 perception.process(frames).collect {
+                    signs.onFrame(it.landmarks)
                     output = it
                     perceptionFps = perceptionMeter.onFrame(it.landmarks.timestampUs)
                     delegate = perception.delegate.value
@@ -147,6 +151,11 @@ private fun CameraDebugContent(sourceKind: DebugSource, glasses: GlassesServer) 
         }
         val out = output
         val lm = out?.landmarks
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+        SignPanel(signs, Modifier.fillMaxWidth())
         Text(
             "src=${lm?.sourceId ?: "-"}  ${out?.image?.width ?: 0}×${out?.image?.height ?: 0}  delegate=${delegate ?: "-"}\n" +
                 "camera fps=${fmt(cameraFps)}  perception fps=${fmt(perceptionFps)}\n" +
@@ -170,6 +179,7 @@ private fun CameraDebugContent(sourceKind: DebugSource, glasses: GlassesServer) 
             }
             Text("Face", style = MaterialTheme.typography.bodySmall)
             Switch(checked = faceEnabled, onCheckedChange = { faceEnabled = it })
+        }
         }
     }
 }

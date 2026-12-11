@@ -16,6 +16,9 @@ class MainActivity : ComponentActivity() {
     /** Always listening, so glasses can connect any time; the app works without them (rule 3). */
     private val glasses = GlassesServer()
 
+    /** Signs, recognition and session logging; kept here so they survive recomposition. */
+    private val signs by lazy { SignController(this) }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         glasses.start()
@@ -23,13 +26,14 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme {
                 Scaffold(modifier = Modifier.fillMaxSize()) { padding ->
-                    CameraDebugScreen(glasses, Modifier.padding(padding))
+                    CameraDebugScreen(glasses, signs, Modifier.padding(padding))
                 }
             }
         }
     }
 
     override fun onDestroy() {
+        signs.stopLogging()
         glasses.stop()
         super.onDestroy()
     }
