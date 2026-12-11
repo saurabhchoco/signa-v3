@@ -1,6 +1,7 @@
 package com.signa.data
 
 import com.signa.camera.TimestampQuality
+import com.signa.gesture.Decision
 import com.signa.perception.Face
 import com.signa.perception.Hand
 import com.signa.perception.HandSide

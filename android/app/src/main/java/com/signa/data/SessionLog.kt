@@ -1,5 +1,6 @@
 package com.signa.data
 
+import com.signa.gesture.Decision
 import com.signa.perception.HandSide
 import com.signa.perception.LandmarkFrame
 import java.io.BufferedWriter
@@ -33,9 +34,6 @@ data class SessionInfo(
     val startedUs: Long,
     val consent: Consent,
 )
-
-/** What the app did with a recognition: spoke it, or asked to repeat (rule 7). */
-enum class Decision { ACCEPT, REPEAT }
 
 /** The user's ✓/✗ on a recognition. [actual] is the right sign when the verdict is wrong, if known. */
 data class Verdict(val correct: Boolean, val actual: String?)
