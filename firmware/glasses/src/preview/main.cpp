@@ -146,6 +146,7 @@ static void startServer() {
 
 void setup() {
   Serial.begin(115200);
+  Serial.setTxTimeoutMs(0);  // never block on USB serial when nothing reads the port (see glasses/main.cpp)
   pinMode(BOARD_POWER_ON_PIN, OUTPUT);  // camera power (EDL-003)
   digitalWrite(BOARD_POWER_ON_PIN, HIGH);
   pinMode(IR_CUT_PIN, OUTPUT);

@@ -91,6 +91,8 @@ void WsClient::close() {
 bool WsClient::connected() { return open_ && tcp_.connected(); }
 
 bool WsClient::writeAll(const uint8_t *p, size_t n) {
+  const uint32_t t0 = millis();
+  const size_t total = n;
   while (n > 0) {
     size_t w = tcp_.write(p, n);
     if (w == 0) {
@@ -102,6 +104,8 @@ bool WsClient::writeAll(const uint8_t *p, size_t n) {
     p += w;
     n -= w;
   }
+  const uint32_t took = millis() - t0;
+  if (took > 500) Serial.printf("ws: write of %u bytes took %lu ms\n", (unsigned)total, (unsigned long)took);
   return true;
 }
 

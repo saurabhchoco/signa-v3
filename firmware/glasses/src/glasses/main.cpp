@@ -17,15 +17,15 @@
 #endif
 #include "secrets.h"
 
-static const char *FW_VERSION = "m2.1-glasses-0.1.1";
+static const char *FW_VERSION = "m2.1-glasses-0.1.3";
 static const uint16_t APP_PORT = 8765;
 static const char *APP_PATH = "/signa";
 static const uint32_t HEARTBEAT_MS = 1000;   // spec §5
 static const uint32_t LINK_TIMEOUT_MS = 3000;
 static const uint32_t BACKOFF_MS[] = {500, 1000, 2000, 4000, 5000};
-// Stalled-link detection. Seen 2026-12-11 on home Wi-Fi: the TCP link fell into a mode where each frame
-// send blocked about 2 s (0.5 fps) for minutes. Heartbeats still got through, so the 3 s link timeout never
-// fired. A reconnect cleared it. Healthy sends measured 20-80 ms, with single spikes up to ~300 ms.
+// Stalled-link detection: reconnect if frame sends keep blocking. Added for 2 s stalls on 2026-12-11 that
+// turned out to be USB serial logging blocking (fixed in setup()); kept as a safety net for real Wi-Fi
+// stalls. Healthy sends measured 20-80 ms, with single spikes up to ~300 ms.
 static const int64_t SEND_STALL_US = 500000;
 static const int SEND_STALL_COUNT = 3;  // consecutive stalled frame sends before reconnecting
 
@@ -55,6 +55,11 @@ static int64_t nextFrameUs = 0;
 // from the camera, and sending it.
 static int64_t maxFbGetUs = 0, maxSendUs = 0;
 static int stalledSends = 0;
+// Camera watchdog: restart the camera after this many failed or slow frame grabs in a row.
+// Safety net only: never seen to trigger (untested on a real camera failure).
+static const int CAMERA_FAIL_LIMIT = 3;
+static const int64_t CAMERA_SLOW_US = 500000;
+static int cameraFails = 0;
 
 static int64_t nowUs() { return esp_timer_get_time(); }
 
@@ -153,6 +158,8 @@ static void applyConfig(const char *j, size_t n) {
   bool b;
   long v;
   char res[8];
+  const framesize_t oldSize = cfg.size;
+  const int oldQuality = cfg.jpegQuality;
   if (jsonBool(j, n, "stream", &b)) cfg.stream = b;
   if (jsonStr(j, n, "resolution", res, sizeof res)) {
     if (!strcmp(res, "QVGA")) cfg.size = FRAMESIZE_QVGA;
@@ -163,11 +170,11 @@ static void applyConfig(const char *j, size_t n) {
   if (jsonInt(j, n, "jpeg_quality", &v) && v >= 4 && v <= 63) cfg.jpegQuality = v;
   if (jsonInt(j, n, "status_interval_ms", &v) && v >= 200 && v <= 60000) cfg.statusIntervalMs = v;
 
+  // Only touch the sensor when a value changed: the app sends CONFIG on every (re)connect, and
+  // there's no reason to rewrite OV2640 registers mid-capture.
   sensor_t *s = esp_camera_sensor_get();
-  if (s) {
-    s->set_framesize(s, cfg.size);
-    s->set_quality(s, cfg.jpegQuality);
-  }
+  if (s && cfg.size != oldSize) s->set_framesize(s, cfg.size);
+  if (s && cfg.jpegQuality != oldQuality) s->set_quality(s, cfg.jpegQuality);
   nextFrameUs = 0;
   char ack[160];
   snprintf(ack, sizeof ack,
@@ -270,6 +277,14 @@ static void sendStatus() {
   lastStatusMs = now;
 }
 
+static void restartCamera() {
+  Serial.printf("camera: %d failed or slow grabs in a row, restarting camera\n", cameraFails);
+  cameraFails = 0;
+  esp_camera_deinit();
+  if (!initCamera()) Serial.println("camera: restart failed");
+  nextFrameUs = 0;
+}
+
 static void streamFrame() {
   const int64_t now = nowUs();
   const int64_t interval = 1000000LL / cfg.fpsTarget;
@@ -282,7 +297,15 @@ static void streamFrame() {
 
   const int64_t g0 = nowUs();
   camera_fb_t *fb = esp_camera_fb_get();
-  if (nowUs() - g0 > maxFbGetUs) maxFbGetUs = nowUs() - g0;
+  const int64_t getUs = nowUs() - g0;
+  if (getUs > maxFbGetUs) maxFbGetUs = getUs;
+  if (!fb || getUs > CAMERA_SLOW_US) Serial.printf("camera: grab %s after %lld ms\n", fb ? "slow" : "FAILED", getUs / 1000);
+  cameraFails = (!fb || getUs > CAMERA_SLOW_US) ? cameraFails + 1 : 0;
+  if (cameraFails >= CAMERA_FAIL_LIMIT) {
+    if (fb) esp_camera_fb_return(fb);
+    restartCamera();
+    return;
+  }
   if (!fb) {
     framesDropped++;
     return;
@@ -306,6 +329,10 @@ static void streamFrame() {
 
 void setup() {
   Serial.begin(115200);
+  // USB serial must never block. With USB plugged in but no program reading the port, each
+  // Serial write waited up to 2 s (20 x 100 ms, HWCDC.cpp), which stalled streaming to ~0.5 fps
+  // and made reconnects fail (found 2026-12-11). Log lines are dropped instead.
+  Serial.setTxTimeoutMs(0);
   pinMode(BOARD_POWER_ON_PIN, OUTPUT);  // camera power (EDL-003); needs ~1.5 s before init
   digitalWrite(BOARD_POWER_ON_PIN, HIGH);
   pinMode(IR_CUT_PIN, OUTPUT);
@@ -315,10 +342,14 @@ void setup() {
            (uint8_t)(mac >> 16), (uint8_t)(mac >> 24), (uint8_t)(mac >> 32), (uint8_t)(mac >> 40));
   delay(2000);
   Serial.printf("SIGNA glasses %s, %s, id %s\n", FW_VERSION, BOARD_NAME, deviceId);
+  const uint32_t c0 = millis();
+  Serial.println("camera: init…");
   if (!initCamera()) {
     Serial.println("ERROR no camera; halting");
     while (true) delay(1000);
   }
+  Serial.printf("camera: ok in %lu ms\n", (unsigned long)(millis() - c0));
+  Serial.printf("wifi: joining %s\n", WIFI_SSID);
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);  // lower latency while streaming
   WiFi.setAutoReconnect(true);
@@ -326,6 +357,13 @@ void setup() {
 }
 
 void loop() {
+  static int lastWifi = -1;
+  const int wifi = WiFi.status();
+  if (wifi != lastWifi) {
+    Serial.printf("wifi: status %d%s%s\n", wifi, wifi == WL_CONNECTED ? " ip " : "",
+                  wifi == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "");
+    lastWifi = wifi;
+  }
   if (WiFi.status() != WL_CONNECTED) {
     if (ws.connected()) ws.close();
     delay(100);
