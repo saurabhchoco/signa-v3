@@ -17,12 +17,17 @@
 #endif
 #include "secrets.h"
 
-static const char *FW_VERSION = "m2.1-glasses-0.1.0";
+static const char *FW_VERSION = "m2.1-glasses-0.1.1";
 static const uint16_t APP_PORT = 8765;
 static const char *APP_PATH = "/signa";
 static const uint32_t HEARTBEAT_MS = 1000;   // spec §5
 static const uint32_t LINK_TIMEOUT_MS = 3000;
 static const uint32_t BACKOFF_MS[] = {500, 1000, 2000, 4000, 5000};
+// Stalled-link detection. Seen 2026-12-11 on home Wi-Fi: the TCP link fell into a mode where each frame
+// send blocked about 2 s (0.5 fps) for minutes. Heartbeats still got through, so the 3 s link timeout never
+// fired. A reconnect cleared it. Healthy sends measured 20-80 ms, with single spikes up to ~300 ms.
+static const int64_t SEND_STALL_US = 500000;
+static const int SEND_STALL_COUNT = 3;  // consecutive stalled frame sends before reconnecting
 
 // ---- config (spec §4 CONFIG); defaults from spec §7 ----
 struct Config {
@@ -46,6 +51,10 @@ static char deviceId[18];
 // ---- stats for STATUS ----
 static uint32_t framesSentWindow = 0, framesDropped = 0, timestampFallbacks = 0;
 static int64_t nextFrameUs = 0;
+// Debug timing (serial only, not in STATUS): worst time per status window spent getting a frame
+// from the camera, and sending it.
+static int64_t maxFbGetUs = 0, maxSendUs = 0;
+static int stalledSends = 0;
 
 static int64_t nowUs() { return esp_timer_get_time(); }
 
@@ -232,6 +241,7 @@ static void connectToApp() {
   cfg.stream = false;
   lastRxMs = lastHeartbeatMs = lastStatusMs = millis();
   framesSentWindow = framesDropped = 0;
+  stalledSends = 0;
   char hello[200];
   snprintf(hello, sizeof hello,
            "{\"device_id\":\"%s\",\"fw_version\":\"%s\",\"protocol_version\":%d,\"board\":\"%s\","
@@ -254,6 +264,8 @@ static void sendStatus() {
            (unsigned long)timestampFallbacks);
   sendJson(SG_STATUS, s);
   Serial.printf("status: %s\n", s);
+  Serial.printf("timing: max fb_get %lld ms, max send %lld ms\n", maxFbGetUs / 1000, maxSendUs / 1000);
+  maxFbGetUs = maxSendUs = 0;
   framesSentWindow = 0;
   lastStatusMs = now;
 }
@@ -268,7 +280,9 @@ static void streamFrame() {
   if (late > 0) framesDropped += late;
   nextFrameUs += (late + 1) * interval;
 
+  const int64_t g0 = nowUs();
   camera_fb_t *fb = esp_camera_fb_get();
+  if (nowUs() - g0 > maxFbGetUs) maxFbGetUs = nowUs() - g0;
   if (!fb) {
     framesDropped++;
     return;
@@ -282,7 +296,11 @@ static void streamFrame() {
   }
   uint8_t info[SG_FRAME_INFO_LEN];
   sg_encode_frame_info(info, fb->width, fb->height, SG_FORMAT_JPEG);
+  const int64_t s0 = nowUs();
   if (send(SG_FRAME, tUs, info, sizeof info, fb->buf, fb->len)) framesSentWindow++;
+  const int64_t sendUs = nowUs() - s0;
+  if (sendUs > maxSendUs) maxSendUs = sendUs;
+  stalledSends = sendUs > SEND_STALL_US ? stalledSends + 1 : 0;
   esp_camera_fb_return(fb);
 }
 
@@ -333,4 +351,11 @@ void loop() {
   if (accepted && now - lastStatusMs >= cfg.statusIntervalMs) sendStatus();
   if (accepted && cfg.stream) streamFrame();
   else delay(5);
+  if (stalledSends >= SEND_STALL_COUNT) {
+    Serial.printf("link: %d frame sends over %lld ms in a row, reconnecting\n", stalledSends,
+                  SEND_STALL_US / 1000);
+    stalledSends = 0;
+    ws.close();
+    nextConnectMs = millis() + BACKOFF_MS[0];
+  }
 }
