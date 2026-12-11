@@ -87,6 +87,8 @@ class HandPerception(
                         timestampUs = pending.captureTimeUs,
                         sourceId = frame.sourceId,
                         timestampQuality = frame.quality,
+                        imageWidth = frame.image.width,
+                        imageHeight = frame.image.height,
                         hands = hands,
                         face = latestFace.get(),
                     ),

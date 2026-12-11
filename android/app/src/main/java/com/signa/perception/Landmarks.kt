@@ -48,6 +48,9 @@ data class Face(val timestampUs: Long, val landmarks: List<Landmark>)
  * Perception output for one camera frame: the input to the gesture engine and the data logger.
  *
  * @property timestampUs capture time of the frame, app timeline (see `AppClock`).
+ * @property imageWidth width in pixels of the upright image the landmarks refer to.
+ * @property imageHeight height in pixels of that image. x and y are fractions of these two
+ *   (different) lengths, so use both to measure distances or angles (see `HandNormalizer`).
  * @property hands 0..numHands hands; empty when none were found.
  * @property face latest face result, or null when face tracking is off or found nothing.
  */
@@ -55,6 +58,8 @@ data class LandmarkFrame(
     val timestampUs: Long,
     val sourceId: String,
     val timestampQuality: TimestampQuality,
+    val imageWidth: Int,
+    val imageHeight: Int,
     val hands: List<Hand>,
     val face: Face? = null,
 )
