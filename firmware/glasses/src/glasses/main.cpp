@@ -17,7 +17,7 @@
 #endif
 #include "secrets.h"
 
-static const char *FW_VERSION = "m2.1-glasses-0.1.3";
+static const char *FW_VERSION = "m2.1-glasses-0.1.5";
 static const uint16_t APP_PORT = 8765;
 static const char *APP_PATH = "/signa";
 static const uint32_t HEARTBEAT_MS = 1000;   // spec §5
@@ -28,6 +28,65 @@ static const uint32_t BACKOFF_MS[] = {500, 1000, 2000, 4000, 5000};
 // stalls. Healthy sends measured 20-80 ms, with single spikes up to ~300 ms.
 static const int64_t SEND_STALL_US = 500000;
 static const int SEND_STALL_COUNT = 3;  // consecutive stalled frame sends before reconnecting
+
+// ---- known Wi-Fi networks (secrets.h); the strongest one in range is joined ----
+struct KnownNetwork {
+  const char *ssid;
+  const char *password;
+  const char *appHost;  // debug override of the app's address (task M2.1 §3 option B), or nullptr
+};
+#ifdef APP_HOST
+#define SG_HOST_1 APP_HOST
+#else
+#define SG_HOST_1 nullptr
+#endif
+#ifdef APP_HOST_2
+#define SG_HOST_2 APP_HOST_2
+#else
+#define SG_HOST_2 nullptr
+#endif
+#ifdef APP_HOST_3
+#define SG_HOST_3 APP_HOST_3
+#else
+#define SG_HOST_3 nullptr
+#endif
+#ifdef APP_HOST_4
+#define SG_HOST_4 APP_HOST_4
+#else
+#define SG_HOST_4 nullptr
+#endif
+#ifdef APP_HOST_5
+#define SG_HOST_5 APP_HOST_5
+#else
+#define SG_HOST_5 nullptr
+#endif
+#ifdef APP_HOST_6
+#define SG_HOST_6 APP_HOST_6
+#else
+#define SG_HOST_6 nullptr
+#endif
+static const KnownNetwork NETWORKS[] = {
+    {WIFI_SSID, WIFI_PASSWORD, SG_HOST_1},
+#ifdef WIFI_SSID_2
+    {WIFI_SSID_2, WIFI_PASSWORD_2, SG_HOST_2},
+#endif
+#ifdef WIFI_SSID_3
+    {WIFI_SSID_3, WIFI_PASSWORD_3, SG_HOST_3},
+#endif
+#ifdef WIFI_SSID_4
+    {WIFI_SSID_4, WIFI_PASSWORD_4, SG_HOST_4},
+#endif
+#ifdef WIFI_SSID_5
+    {WIFI_SSID_5, WIFI_PASSWORD_5, SG_HOST_5},
+#endif
+#ifdef WIFI_SSID_6
+    {WIFI_SSID_6, WIFI_PASSWORD_6, SG_HOST_6},
+#endif
+};
+static const int NETWORK_COUNT = sizeof NETWORKS / sizeof NETWORKS[0];
+static const uint32_t WIFI_RESCAN_MS = 30000;  // Wi-Fi down this long (office DHCP can be slow): scan again and pick a network
+static int currentNetwork = 0;
+static uint32_t wifiDownSinceMs = 0;
 
 // ---- config (spec §4 CONFIG); defaults from spec §7 ----
 struct Config {
@@ -227,14 +286,45 @@ static void onMessage(const uint8_t *data, size_t len) {
   }
 }
 
+// ---- Wi-Fi ----
+// Scans and joins the strongest known network in range. If none is seen (e.g. a hidden network),
+// tries the next one in the list, so every known network gets a turn.
+// skipNetwork: the network that just failed (e.g. joined but no IP, as on office Wi-Fi that only serves
+// registered devices); it is used again only if no other known network is in range.
+static void joinWifi(int skipNetwork = -1) {
+  WiFi.disconnect();
+  int best = -1;
+  int32_t bestRssi = -1000;
+  if (NETWORK_COUNT > 1) {
+    const int found = WiFi.scanNetworks();
+    for (int pass = 0; pass < 2 && best < 0; pass++) {
+      for (int i = 0; i < found; i++) {
+        for (int k = 0; k < NETWORK_COUNT; k++) {
+          if (pass == 0 && k == skipNetwork) continue;
+          if (WiFi.SSID(i) == NETWORKS[k].ssid && WiFi.RSSI(i) > bestRssi) {
+            best = k;
+            bestRssi = WiFi.RSSI(i);
+          }
+        }
+      }
+    }
+    WiFi.scanDelete();
+  }
+  if (best >= 0) {
+    currentNetwork = best;
+    Serial.printf("wifi: joining %s (rssi %ld)\n", NETWORKS[best].ssid, (long)bestRssi);
+  } else {
+    if (NETWORK_COUNT > 1) currentNetwork = (currentNetwork + 1) % NETWORK_COUNT;
+    Serial.printf("wifi: joining %s\n", NETWORKS[currentNetwork].ssid);
+  }
+  WiFi.begin(NETWORKS[currentNetwork].ssid, NETWORKS[currentNetwork].password);
+  wifiDownSinceMs = millis();
+}
+
 // ---- connection ----
 static void connectToApp() {
-#ifdef APP_HOST
-  IPAddress host;
-  host.fromString(APP_HOST);  // debug override (task M2.1 §3, option B)
-#else
   IPAddress host = WiFi.gatewayIP();  // spec §1: the phone
-#endif
+  if (NETWORKS[currentNetwork].appHost) host.fromString(NETWORKS[currentNetwork].appHost);  // debug override
   Serial.printf("link: connecting to ws://%s:%u%s\n", host.toString().c_str(), APP_PORT, APP_PATH);
   if (!ws.connect(host, APP_PORT, APP_PATH, 3000)) {
     const uint32_t wait = BACKOFF_MS[backoffStep];
@@ -349,11 +439,18 @@ void setup() {
     while (true) delay(1000);
   }
   Serial.printf("camera: ok in %lu ms\n", (unsigned long)(millis() - c0));
-  Serial.printf("wifi: joining %s\n", WIFI_SSID);
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);  // lower latency while streaming
   WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+    // e.g. 15 = 4-way handshake timeout (usually a wrong password), 201 = network not found
+    Serial.printf("wifi: disconnected, reason %u\n", info.wifi_sta_disconnected.reason);
+  }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+    Serial.printf("wifi: associated (channel %u, auth %u), waiting for IP\n", info.wifi_sta_connected.channel,
+                  info.wifi_sta_connected.authmode);
+  }, ARDUINO_EVENT_WIFI_STA_CONNECTED);
+  joinWifi();
 }
 
 void loop() {
@@ -366,9 +463,11 @@ void loop() {
   }
   if (WiFi.status() != WL_CONNECTED) {
     if (ws.connected()) ws.close();
+    if (millis() - wifiDownSinceMs > WIFI_RESCAN_MS) joinWifi(currentNetwork);
     delay(100);
     return;
   }
+  wifiDownSinceMs = millis();
   if (!ws.connected()) {
     if ((int32_t)(millis() - nextConnectMs) >= 0) connectToApp();
     else delay(10);
