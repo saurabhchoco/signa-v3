@@ -1,0 +1,5 @@
+# Datasets, videos, extracted landmarks and models never go into git (task R1 §4.2).
+data/
+models/
+.venv/
+__pycache__/
