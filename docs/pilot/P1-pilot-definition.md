@@ -38,7 +38,8 @@ camera; AGENTS.md rule 3).
 - Landmark logging with confirm/correct labels, for improving recognition (no video by default).
 
 **Out of scope for pilot 1**
-- Open-vocabulary ISL or sentence-level grammar.
+- Open-vocabulary ISL or open sentence grammar. (In scope: fixed sentence patterns over the pilot
+  vocabulary, task L1, approved 2026-12-11.)
 - Glasses display (OLED HUD).
 - Wristband (only if M3 is done and adds measured accuracy).
 - Cloud processing. Everything runs on the phone.
