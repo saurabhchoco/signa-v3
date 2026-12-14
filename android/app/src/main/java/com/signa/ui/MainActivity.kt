@@ -19,6 +19,9 @@ class MainActivity : ComponentActivity() {
     /** Signs, recognition and session logging; kept here so they survive recomposition. */
     private val signs by lazy { SignController(this) }
 
+    /** Guided capture sessions (task D1). */
+    private val capture by lazy { CaptureController(this, glasses) }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         glasses.start()
@@ -26,13 +29,14 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme {
                 Scaffold(modifier = Modifier.fillMaxSize()) { padding ->
-                    CameraDebugScreen(glasses, signs, Modifier.padding(padding))
+                    CameraDebugScreen(glasses, signs, capture, Modifier.padding(padding))
                 }
             }
         }
     }
 
     override fun onDestroy() {
+        capture.finish()
         signs.stopLogging()
         glasses.stop()
         super.onDestroy()

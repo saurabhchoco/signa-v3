@@ -63,7 +63,7 @@ enum class DebugSource { PHONE, GLASSES }
  * on a device. Replaced by the real UI in M1 §3.8.
  */
 @Composable
-fun CameraDebugScreen(glasses: GlassesServer, signs: SignController, modifier: Modifier = Modifier) {
+fun CameraDebugScreen(glasses: GlassesServer, signs: SignController, capture: CaptureController, modifier: Modifier = Modifier) {
     var source by remember { mutableStateOf(DebugSource.PHONE) }
     val context = LocalContext.current
     var granted by remember {
@@ -85,7 +85,7 @@ fun CameraDebugScreen(glasses: GlassesServer, signs: SignController, modifier: M
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             // Only the phone camera needs the permission: glasses alone must work (AGENTS.md rule 3).
             if (source == DebugSource.GLASSES || granted) {
-                CameraDebugContent(source, glasses, signs)
+                CameraDebugContent(source, glasses, signs, capture)
             } else {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("SIGNĀ needs the camera to see signs.")
@@ -99,7 +99,7 @@ fun CameraDebugScreen(glasses: GlassesServer, signs: SignController, modifier: M
 }
 
 @Composable
-private fun CameraDebugContent(sourceKind: DebugSource, glasses: GlassesServer, signs: SignController) {
+private fun CameraDebugContent(sourceKind: DebugSource, glasses: GlassesServer, signs: SignController, capture: CaptureController) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var facing by remember { mutableStateOf(Facing.FRONT) }
@@ -112,6 +112,8 @@ private fun CameraDebugContent(sourceKind: DebugSource, glasses: GlassesServer, 
     var glassesRotation by remember { mutableStateOf(0) }
     val link by glasses.state.collectAsState()
     val gStats by glasses.stats.collectAsState()
+    val capturePhase by capture.phase.collectAsState()
+    var showCaptureSetup by remember { mutableStateOf(false) }
 
     LaunchedEffect(sourceKind, facing, faceEnabled, glassesRotation) {
         val source: CameraSource = when (sourceKind) {
@@ -128,6 +130,7 @@ private fun CameraDebugContent(sourceKind: DebugSource, glasses: GlassesServer, 
                 val frames = source.frames().onEach { cameraFps = cameraMeter.onFrame(it.captureTimeUs) }
                 perception.process(frames).collect {
                     signs.onFrame(it.landmarks)
+                    capture.onFrame(it.landmarks)
                     output = it
                     perceptionFps = perceptionMeter.onFrame(it.landmarks.timestampUs)
                     delegate = perception.delegate.value
@@ -137,6 +140,22 @@ private fun CameraDebugContent(sourceKind: DebugSource, glasses: GlassesServer, 
             if (e is kotlinx.coroutines.CancellationException) throw e
             error = generateSequence<Throwable>(e) { it.cause }.joinToString(" ← ") { it.message ?: it.javaClass.simpleName }
         }
+    }
+
+    // Guided capture (task D1) takes the whole screen while a session is open; perception keeps running above.
+    if (capturePhase != null) {
+        CaptureView(capture, output)
+        return
+    }
+    if (showCaptureSetup) {
+        val gConfig = glasses.config.collectAsState().value
+        val auto = linkedMapOf<String, Any?>("source" to if (sourceKind == DebugSource.GLASSES) "glasses_cam" else "phone_cam")
+        if (sourceKind == DebugSource.GLASSES) {
+            auto["resolution"] = gConfig.resolution
+            auto["glasses_rotation_deg"] = glassesRotation
+            (link as? GlassesLinkState.Connected)?.info?.let { auto["glasses_fw"] = it.fwVersion; auto["glasses_board"] = it.board }
+        }
+        CaptureSetupDialog(capture, auto) { showCaptureSetup = false }
     }
 
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -177,6 +196,7 @@ private fun CameraDebugContent(sourceKind: DebugSource, glasses: GlassesServer, 
                     glasses.updateConfig(gConfig.copy(resolution = if (gConfig.resolution == "VGA") "QVGA" else "VGA"))
                 }) { Text(gConfig.resolution) }
             }
+            Button(onClick = { showCaptureSetup = true }) { Text("Capture…") }
             Text("Face", style = MaterialTheme.typography.bodySmall)
             Switch(checked = faceEnabled, onCheckedChange = { faceEnabled = it })
         }
