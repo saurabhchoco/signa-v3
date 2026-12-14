@@ -1,7 +1,7 @@
 # EDL-006 — MediaPipe perception library and bundled models
 
-**Status:** Locked for EP1
-**Date:** 2026-12-04
+**Status:** Locked for EP1 (rev 2: delegate)
+**Date:** 2026-12-04, rev 2 2026-12-14
 **Task:** M1 §3.3
 
 ## Decision
@@ -21,7 +21,7 @@
 ## Settings used (M1 §3.3)
 - Hand Landmarker: `LIVE_STREAM`, `numHands = 2`, detection/presence/tracking confidence 0.5 (MediaPipe defaults). SIGNĀ's own confidence policy is applied later, in the gesture engine.
 - Face Landmarker: `LIVE_STREAM`, 1 face, behind `PerceptionConfig.faceEnabled` (off by default).
-- Delegate: GPU first; CPU if the GPU delegate can't be created.
+- Delegate (rev 2): **CPU by default** (`PerceptionConfig.preferGpu = false`). With `preferGpu = true`: GPU first, CPU if the GPU delegate can't be created.
 - Frames are rotated upright before inference and **never mirrored**. MediaPipe docs: handedness refers to the subject's hands, and a horizontally mirrored image inverts it.
 
 ## Not yet verified
@@ -30,3 +30,16 @@
 
 ## Reopen if
 - A model update is needed (new version path or new hash), or a different/learned perception model is evaluated.
+
+## Revision history
+- **Rev 1 (2026-12-04):** as above, with the delegate "GPU first; CPU if the GPU delegate can't be created".
+- **Rev 2 (2026-12-14): CPU by default.** Reopened by the project lead. Measured on the pilot phone (Galaxy A12, SM-A125F, Android 12) on 2026-12-11, glasses stream at QVGA, **no hands in view**, 5 readings each:
+
+  | Delegate | Perception fps | MediaPipe time per frame | Capture → result |
+  |---|---|---|---|
+  | GPU | 9.3–10.6 | 110–190 ms | 161–258 ms |
+  | CPU | 11.4–12.5 | 80–122 ms | 130–199 ms |
+
+  The CPU was faster on every number. Both stay below the pilot's 15 fps target. `preferGpu` stays as a setting, so the GPU path can be re-measured.
+  **Not measured yet:** with hands in view (hand tracking adds work; the result could change), at VGA, and on any other phone. Reopen if a measurement with hands, or a different pilot phone, shows the GPU faster.
+
