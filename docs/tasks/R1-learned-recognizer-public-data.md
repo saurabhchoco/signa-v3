@@ -120,3 +120,11 @@ The rest of `requirements.txt` are these packages' own dependencies, pinned as i
 - Extraction run on the Mac (M2 Pro, 7 workers, CPU): 4,243 of 4,243 clips, 0 errors, 21 minutes, 307 MB of landmarks in `ml/data/include/landmarks/` (git-ignored).
 - What came out: **261 signs** in 15 categories (the paper says 263), 4 to 22 clips per sign (median 15). All clips are 1920×1080 at 25 fps, 1.3 to 6.2 s long. Hands were found in a median 88% of frames; 35 clips have hands in under 30% of frames (to be looked at before training).
 - Not done: the session-based split, the DTW baseline, the temporal network, the phone side, the report.
+
+**Progress (2026-12-16): DTW baseline, first version.**
+- `ml/signa_ml/dtw.py` (tests: `ml/tests/test_dtw.py`): per frame, each hand slot keeps presence, normalised shape and wrist position in the image (the position carries the movement). Frames thinned to ≤ 8 fps, empty frames at the ends dropped, DTW cost divided by path length, nearest neighbour, confidence = margin to the nearest other sign. Weights are starting values, not tuned.
+- `ml/eval_dtw.py`: holds out each clip in turn. Split by capture session when there are ≥ 2 sessions; otherwise leave-one-clip-out, marked optimistic.
+- First numbers, leave-one-clip-out (**optimistic**; not the signer split of §5, not a report):
+  - INCLUDE, 10 signs with hands below the chin (Bicycle, Doctor, Hour, Key, Market, Store or Shop, Street or Road, Table, Time, Today): 165 clips, top-1 134/165 = 81%, top-3 95%, chance 10%. Most mistakes: Market → Store or Shop (5), Table → Market (3).
+  - Own glasses capture (D1 session 20261216-121953): 5 clips, 1 per sign, so nothing can match (0/5). Needs ≥ 5 clips per sign and ≥ 2 sessions.
+- Still not done: the session-based split for INCLUDE, the "not sure" threshold, the temporal network, the phone side, the report.

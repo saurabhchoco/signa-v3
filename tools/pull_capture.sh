@@ -22,7 +22,8 @@ if [ -z "$sessions" ]; then
   exit 0
 fi
 
-remote_size() { adb shell "stat -c %s '$REMOTE/$1/$2' 2>/dev/null" | tr -d '\r'; }
+# A missing file (glasses.jpgs in a landmarks-only session) gives "" on both sides, not an error.
+remote_size() { adb shell "stat -c %s '$REMOTE/$1/$2' 2>/dev/null" | tr -d '\r' || true; }
 local_size() { [ -f "$LOCAL/$1/$2" ] && stat -f %z "$LOCAL/$1/$2" || echo ""; }
 
 status=0
